@@ -219,7 +219,7 @@ def cmd_daemon(_args):
             if not rlist:
                 continue
 
-            while disp.pending():
+            while disp.pending_events():
                 ev = disp.next_event()
                 if ev.type == X.KeyPress and ev.detail == v_keycode:
                     set_grab(False)
