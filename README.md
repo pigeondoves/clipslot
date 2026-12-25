@@ -9,7 +9,7 @@ An indispensable tool when debugging complex applications with AI chats. Instead
 - Stores two independent RAM-backed slots in `/dev/shm/clipslot/` (`image.png` and `text.txt`).
 - Runs a lightweight `python-xlib` background daemon (`clipslot daemon`) that passively grabs `Ctrl+V` (`XGrabKey`).
 - When **`Ctrl+V`** is pressed inside **Firefox** and both slots are populated, `clipslot` atomically pastes the image (`Gtk.Clipboard`), inserts a soft newline (`Shift+Return`), and pastes the text, then clears the slots.
-- Outside Firefox (or when only one slot is populated), `Ctrl+V` is transparently replayed (`ReplayKeyboard`) with zero latency.
+- When fewer than two slots are populated, the daemon releases the key grab completely so native `Ctrl+V` in Firefox and other apps works untouched.
 
 ## Installation
 ```bash
