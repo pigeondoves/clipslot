@@ -154,9 +154,9 @@ def is_firefox_active(disp):
     return False
 
 def cmd_daemon(_args):
+    import select
     from Xlib import X, XK, display
 
-    # Убиваем старый экземпляр демона, если был
     if os.path.exists(PID_PATH):
         try:
             old_pid = int(open(PID_PATH).read().strip())
@@ -173,7 +173,6 @@ def cmd_daemon(_args):
     root = disp.screen().root
     v_keycode = disp.keysym_to_keycode(XK.string_to_keysym("v"))
 
-    # Учитываем комбинации с NumLock (Mod2Mask) и CapsLock (LockMask)
     mod_variants = [
         X.ControlMask,
         X.ControlMask | X.Mod2Mask,
@@ -181,40 +180,58 @@ def cmd_daemon(_args):
         X.ControlMask | X.Mod2Mask | X.LockMask,
     ]
 
-    def grab():
-        for m in mod_variants:
-            root.grab_key(v_keycode, m, True, X.GrabModeSync, X.GrabModeAsync)
-        disp.sync()
+    grabbed = False
 
-    def ungrab():
-        for m in mod_variants:
-            root.ungrab_key(v_keycode, m)
+    def set_grab(enable):
+        nonlocal grabbed
+        if enable == grabbed:
+            return
+        if enable:
+            for m in mod_variants:
+                root.grab_key(v_keycode, m, True, X.GrabModeAsync, X.GrabModeAsync)
+        else:
+            for m in mod_variants:
+                root.ungrab_key(v_keycode, m)
         disp.sync()
+        grabbed = enable
 
-    grab()
+    def cleanup(*_a):
+        set_grab(False)
+        try:
+            os.remove(PID_PATH)
+        except OSError:
+            pass
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, cleanup)
+    signal.signal(signal.SIGINT, cleanup)
+
     with open(LOG_PATH, "a") as lf:
-        lf.write(f"[{time.strftime('%H:%M:%S')}] Daemon started PID={os.getpid()}\n")
+        lf.write(f"[{time.strftime('%H:%M:%S')}] Dynamic daemon started PID={os.getpid()}\n")
 
+    x_fd = disp.fileno()
     try:
         while True:
-            ev = disp.next_event()
-            if ev.type == X.KeyPress and ev.detail == v_keycode:
-                has_txt, has_img = has_both_slots()
-                if has_txt and has_img and is_firefox_active(disp):
-                    # Сбрасываем перехваченное нажатие и временно отпускаем захват,
-                    # чтобы xdotool сам не попал в наш же grab_key
-                    disp.allow_events(X.AsyncKeyboard, X.CurrentTime)
-                    ungrab()
-                    with open(LOG_PATH, "a") as lf:
-                        lf.write(f"[{time.strftime('%H:%M:%S')}] Intercepted Ctrl+V in Firefox -> dual paste\n")
-                    do_dual_paste(keep=False, initial_delay_ms=140)
-                    grab()
-                else:
-                    # Пропускаем обычный Ctrl+V дальше в активное окно без задержек
-                    disp.allow_events(X.ReplayKeyboard, X.CurrentTime)
-                    disp.sync()
+            has_txt, has_img = has_both_slots()
+            set_grab(bool(has_txt and has_img))
+
+            rlist, _, _ = select.select([x_fd], [], [], 0.15)
+            if not rlist:
+                continue
+
+            while disp.pending():
+                ev = disp.next_event()
+                if ev.type == X.KeyPress and ev.detail == v_keycode:
+                    set_grab(False)
+                    if is_firefox_active(disp):
+                        with open(LOG_PATH, "a") as lf:
+                            lf.write(f"[{time.strftime('%H:%M:%S')}] Intercepted Ctrl+V in Firefox -> dual paste\n")
+                        do_dual_paste(keep=False, initial_delay_ms=140)
+                    else:
+                        send_key("ctrl+v")
+                        time.sleep(0.15)
     finally:
-        ungrab()
+        set_grab(False)
         try:
             os.remove(PID_PATH)
         except OSError:
