@@ -1,0 +1,43 @@
+.TH CLIPSLOT 1 "December 2026" "clipslot 1.0" "User Commands"
+.SH NAME
+clipslot \- dual-slot X11 clipboard engine for combined image and text pasting
+.SH SYNOPSIS
+.B clipslot
+.I command
+.RI [ options ]
+.SH DESCRIPTION
+.B clipslot
+maintains two independent RAM-backed slots in
+.I /dev/shm/clipslot/
+(one for an image, one for text) and uses GTK3 X11 clipboard ownership to atomically paste both into web chats or GUI applications via a single hotkey (e.g., F9).
+.SH COMMANDS
+.TP
+.B text \fR[\fIstring\fR|\fIfile\fR|\fB-\fR]
+Load text into the text slot from an argument, file, or standard input. Also updates the standard X11 CLIPBOARD if no recent image lock is active.
+.TP
+.B img \fIfile\fR [\fB-q\fR]
+Load an image into the image slot and place it in the standard X11 CLIPBOARD as image/png.
+.TP
+.B paste \fR[\fB--keep\fR]
+Paste the image slot (Ctrl+V), insert a soft newline (Shift+Return), and paste the text slot (Ctrl+V). Clears both slots unless
+.B --keep
+is specified.
+.TP
+.B status
+Display current byte sizes and readiness of both slots.
+.TP
+.B clear
+Remove stored data from both slots.
+.SH PROGRAMMATIC INTEGRATION
+Any external script (Python, Bash, Node.js) can either invoke
+.B clipslot img /path/img.png
+and
+.B clipslot text "msg"
+or write directly to
+.I /dev/shm/clipslot/image.png
+and
+.IR /dev/shm/clipslot/text.txt .
+.SH FILES
+.I /dev/shm/clipslot/text.txt
+.br
+.I /dev/shm/clipslot/image.png

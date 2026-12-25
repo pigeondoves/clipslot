@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""
+clipslot - Dual-slot X11 clipboard engine with smart Ctrl+V interception for Firefox.
+"""
+import os
+import sys
+import time
+import shutil
+import signal
+import argparse
+import subprocess
+
+os.environ.setdefault("DISPLAY", ":0.0")
+
+SLOT_DIR = "/dev/shm/clipslot"
+TXT_PATH = os.path.join(SLOT_DIR, "text.txt")
+IMG_PATH = os.path.join(SLOT_DIR, "image.png")
+LOCK_PATH = os.path.join(SLOT_DIR, "img.ts")
+PID_PATH = os.path.join(SLOT_DIR, "daemon.pid")
+LOG_PATH = os.path.join(SLOT_DIR, "daemon.log")
+
+os.makedirs(SLOT_DIR, mode=0o777, exist_ok=True)
+
+def spawn_xclip(args_list):
+    subprocess.Popen(
+        ["xclip", "-selection", "clipboard"] + args_list,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        start_new_session=True,
+    )
+
+def load_gtk():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import Gtk, Gdk, GdkPixbuf
+    return Gtk, Gdk, GdkPixbuf
+
+def pump(Gtk, ms):
+    end = time.time() + ms / 1000.0
+    while time.time() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        time.sleep(0.01)
+
+def send_key(seq):
+    subprocess.run(["xdotool", "key", "--clearmodifiers", seq], check=False, close_fds=True)
+
+def has_both_slots():
+    has_txt = os.path.exists(TXT_PATH) and os.path.getsize(TXT_PATH) > 0
+    has_img = os.path.exists(IMG_PATH) and os.path.getsize(IMG_PATH) > 0
+    return has_txt, has_img
+
+def cmd_text(args):
+    if args.input == "-":
+        data = sys.stdin.read()
+    elif args.input and os.path.isfile(args.input):
+        with open(args.input, "r", encoding="utf-8", errors="replace") as f:
+            data = f.read()
+        if os.path.abspath(args.input) == os.path.abspath(TXT_PATH):
+            data = None
+    elif args.input:
+        data = args.input
+    elif not sys.stdin.isatty():
+        data = sys.stdin.read()
+    else:
+        print("Error: provide text string, file path, or pipe via stdin.", file=sys.stderr)
+        sys.exit(1)
+
+    if data is not None:
+        with open(TXT_PATH, "w", encoding="utf-8") as f:
+            f.write(data)
+
+    img_age = time.time() - (os.path.getmtime(LOCK_PATH) if os.path.exists(LOCK_PATH) else 0)
+    if img_age >= 8 or not os.path.exists(IMG_PATH):
+        spawn_xclip(["-i", TXT_PATH])
+
+def cmd_img(args):
+    if not os.path.isfile(args.file):
+        print(f"Error: image not found: {args.file}", file=sys.stderr)
+        sys.exit(1)
+
+    shutil.copyfile(args.file, IMG_PATH)
+    with open(LOCK_PATH, "w") as f:
+        f.write(str(time.time()))
+
+    spawn_xclip(["-t", "image/png", "-i", IMG_PATH])
+    if not args.quiet:
+        print(f"[clipslot] IMG ready ({os.path.getsize(IMG_PATH)} B) -> Ctrl+V in Firefox (both) / F9")
+
+def do_dual_paste(keep=False, initial_delay_ms=180):
+    has_txt, has_img = has_both_slots()
+    if not has_txt and not has_img:
+        return
+
+    Gtk, Gdk, GdkPixbuf = load_gtk()
+    cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+
+    pump(Gtk, initial_delay_ms)
+
+    if has_img:
+        pb = GdkPixbuf.Pixbuf.new_from_file(IMG_PATH)
+        cb.set_image(pb)
+        pump(Gtk, 150)
+        send_key("ctrl+v")
+        pump(Gtk, 700)
+        if not keep:
+            for p in (IMG_PATH, LOCK_PATH):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+    if has_txt:
+        with open(TXT_PATH, "r", encoding="utf-8", errors="replace") as f:
+            txt = f.read()
+        cb.set_text(txt, -1)
+        cb.store()
+        pump(Gtk, 100)
+        if has_img:
+            send_key("Shift+Return")
+            pump(Gtk, 80)
+        send_key("ctrl+v")
+        pump(Gtk, 250)
+        if not keep:
+            try:
+                os.remove(TXT_PATH)
+            except OSError:
+                pass
+
+def cmd_paste(args):
+    do_dual_paste(keep=args.keep, initial_delay_ms=180)
+
+def is_firefox_active(disp):
+    try:
+        focus = disp.get_input_focus().focus
+        if not focus or isinstance(focus, int):
+            return False
+        win = focus
+        for _ in range(12):
+            cls = win.get_wm_class()
+            if cls:
+                joined = " ".join(cls).lower()
+                if any(k in joined for k in ("firefox", "navigator", "librewolf", "waterfox", "iceweasel")):
+                    return True
+            parent = win.query_tree().parent
+            if not parent or parent == win:
+                break
+            win = parent
+    except Exception:
+        pass
+    return False
+
+def cmd_daemon(_args):
+    from Xlib import X, XK, display
+
+    # Убиваем старый экземпляр демона, если был
+    if os.path.exists(PID_PATH):
+        try:
+            old_pid = int(open(PID_PATH).read().strip())
+            if old_pid != os.getpid():
+                os.kill(old_pid, signal.SIGTERM)
+                time.sleep(0.1)
+        except Exception:
+            pass
+
+    with open(PID_PATH, "w") as f:
+        f.write(str(os.getpid()))
+
+    disp = display.Display()
+    root = disp.screen().root
+    v_keycode = disp.keysym_to_keycode(XK.string_to_keysym("v"))
+
+    # Учитываем комбинации с NumLock (Mod2Mask) и CapsLock (LockMask)
+    mod_variants = [
+        X.ControlMask,
+        X.ControlMask | X.Mod2Mask,
+        X.ControlMask | X.LockMask,
+        X.ControlMask | X.Mod2Mask | X.LockMask,
+    ]
+
+    def grab():
+        for m in mod_variants:
+            root.grab_key(v_keycode, m, True, X.GrabModeSync, X.GrabModeAsync)
+        disp.sync()
+
+    def ungrab():
+        for m in mod_variants:
+            root.ungrab_key(v_keycode, m)
+        disp.sync()
+
+    grab()
+    with open(LOG_PATH, "a") as lf:
+        lf.write(f"[{time.strftime('%H:%M:%S')}] Daemon started PID={os.getpid()}\n")
+
+    try:
+        while True:
+            ev = disp.next_event()
+            if ev.type == X.KeyPress and ev.detail == v_keycode:
+                has_txt, has_img = has_both_slots()
+                if has_txt and has_img and is_firefox_active(disp):
+                    # Сбрасываем перехваченное нажатие и временно отпускаем захват,
+                    # чтобы xdotool сам не попал в наш же grab_key
+                    disp.allow_events(X.AsyncKeyboard, X.CurrentTime)
+                    ungrab()
+                    with open(LOG_PATH, "a") as lf:
+                        lf.write(f"[{time.strftime('%H:%M:%S')}] Intercepted Ctrl+V in Firefox -> dual paste\n")
+                    do_dual_paste(keep=False, initial_delay_ms=140)
+                    grab()
+                else:
+                    # Пропускаем обычный Ctrl+V дальше в активное окно без задержек
+                    disp.allow_events(X.ReplayKeyboard, X.CurrentTime)
+                    disp.sync()
+    finally:
+        ungrab()
+        try:
+            os.remove(PID_PATH)
+        except OSError:
+            pass
+
+def cmd_status(_args):
+    txt_sz = os.path.getsize(TXT_PATH) if os.path.exists(TXT_PATH) else 0
+    img_sz = os.path.getsize(IMG_PATH) if os.path.exists(IMG_PATH) else 0
+    daemon_alive = False
+    pid_str = "STOPPED"
+    if os.path.exists(PID_PATH):
+        try:
+            pid = int(open(PID_PATH).read().strip())
+            os.kill(pid, 0)
+            daemon_alive = True
+            pid_str = f"RUNNING (PID {pid})"
+        except Exception:
+            pass
+    print(f"Daemon   : {pid_str}")
+    print(f"Slot dir : {SLOT_DIR}")
+    print(f"Text slot: {'READY (' + str(txt_sz) + ' bytes)' if txt_sz else 'EMPTY'}")
+    print(f"Img slot : {'READY (' + str(img_sz) + ' bytes)' if img_sz else 'EMPTY'}")
+
+def cmd_clear(_args):
+    for p in (TXT_PATH, IMG_PATH, LOCK_PATH):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    print("[clipslot] Slots cleared.")
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="clipslot",
+        description="Dual-slot X11 clipboard engine with smart Ctrl+V interception for Firefox."
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_txt = sub.add_parser("text", help="Load text into text slot")
+    p_txt.add_argument("input", nargs="?", help="Text string, file path, or '-' for stdin")
+    p_txt.set_defaults(func=cmd_text)
+
+    p_img = sub.add_parser("img", help="Load image into image slot")
+    p_img.add_argument("file", help="Path to image file")
+    p_img.add_argument("-q", "--quiet", action="store_true", help="Suppress output")
+    p_img.set_defaults(func=cmd_img)
+
+    p_pst = sub.add_parser("paste", help="Manual dual paste (F9 fallback)")
+    p_pst.add_argument("--keep", action="store_true", help="Do not clear slots")
+    p_pst.set_defaults(func=cmd_paste)
+
+    p_dmn = sub.add_parser("daemon", help="Run background X11 Ctrl+V interceptor for Firefox")
+    p_dmn.set_defaults(func=cmd_daemon)
+
+    p_st = sub.add_parser("status", help="Show slots and daemon status")
+    p_st.set_defaults(func=cmd_status)
+
+    p_cl = sub.add_parser("clear", help="Clear both slots")
+    p_cl.set_defaults(func=cmd_clear)
+
+    args = parser.parse_args()
+    args.func(args)
+
+if __name__ == "__main__":
+    main()

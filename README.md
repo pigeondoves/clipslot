@@ -1,0 +1,30 @@
+# clipslot
+
+Dual-slot X11 clipboard engine (`Image` + `Text`) for atomic pasting into Firefox (Gecko) and web chats using standard **`Ctrl+V`**.
+
+## How It Works
+- Stores two independent RAM-backed slots in `/dev/shm/clipslot/` (`image.png` and `text.txt`).
+- Runs a lightweight `python-xlib` background daemon (`clipslot daemon`) that passively grabs `Ctrl+V` (`XGrabKey`).
+- When **`Ctrl+V`** is pressed inside **Firefox** and both slots are populated, `clipslot` atomically pastes the image (`Gtk.Clipboard`), inserts a soft newline (`Shift+Return`), and pastes the text, then clears the slots.
+- Outside Firefox (or when only one slot is populated), `Ctrl+V` is transparently replayed (`ReplayKeyboard`) with zero latency.
+
+## Installation
+```bash
+git clone https://github.com(gh api user -q .login)/clipslot.git
+cd clipslot
+./install.sh
+```
+
+## CLI Usage
+```bash
+clipslot text "Hello from terminal"   # Load string into text slot
+echo "log output" | clipslot text -   # Load from stdin
+clipslot img /tmp/screenshot.png      # Load PNG into image slot
+clipslot status                       # Check daemon and slot sizes
+clipslot clear                        # Empty both slots
+clipslot paste [--keep]               # Manual trigger (can bind to F9)
+man clipslot                          # Open manual page
+```
+
+## External Program Integration
+Any script or tool can either invoke the CLI (`clipslot img ...`, `clipslot text ...`) or write directly to `/dev/shm/clipslot/image.png` and `/dev/shm/clipslot/text.txt`.
