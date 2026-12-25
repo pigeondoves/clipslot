@@ -2,6 +2,9 @@
 
 Dual-slot X11 clipboard engine (`Image` + `Text`) for atomic pasting into Firefox (Gecko) and web chats using standard **`Ctrl+V`**.
 
+## Why `clipslot`?
+An indispensable tool when debugging complex applications with AI chats. Instead of juggling windows and manually pasting screenshots and terminal logs one by one, `clipslot` lets you send both the visual state of your UI/debugger and the full terminal trace into an AI chat in a single **`Ctrl+V`** keystroke.
+
 ## How It Works
 - Stores two independent RAM-backed slots in `/dev/shm/clipslot/` (`image.png` and `text.txt`).
 - Runs a lightweight `python-xlib` background daemon (`clipslot daemon`) that passively grabs `Ctrl+V` (`XGrabKey`).
@@ -10,7 +13,7 @@ Dual-slot X11 clipboard engine (`Image` + `Text`) for atomic pasting into Firefo
 
 ## Installation
 ```bash
-git clone https://github.com(gh api user -q .login)/clipslot.git
+git clone https://github.com\{GH_USER\}/clipslot.git
 cd clipslot
 ./install.sh
 ```
